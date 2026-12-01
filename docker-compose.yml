@@ -4,7 +4,7 @@ services:
   # System of Record: Stores, Products, Vectors, Khata, Orders, Inventory
   # -------------------------------------------------------------------
   db:
-    image: ankane/pgvector:latest
+    image: pgvector/pgvector:pg16
     container_name: retailspeak-postgres
     restart: always
     environment:
@@ -14,7 +14,7 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - ./nlu-half/sql/full_schema.sql:/docker-entrypoint-initdb.d/01_full_schema.sql
+      - ./db/init/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
       - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U user -d retailspeak"]
