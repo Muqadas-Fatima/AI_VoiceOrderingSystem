@@ -1,8 +1,5 @@
 services:
-  # -------------------------------------------------------------------
-  # 1. PostgreSQL 15+ with pgvector extension (TDD §13.1)
-  # System of Record: Stores, Products, Vectors, Khata, Orders, Inventory
-  # -------------------------------------------------------------------
+  # 1. PostgreSQL with pgvector
   db:
     image: pgvector/pgvector:pg16
     container_name: retailspeak-postgres
@@ -22,9 +19,7 @@ services:
       timeout: 5s
       retries: 5
 
-  # -------------------------------------------------------------------
-  # 2. Redis 7 (In-Memory Session Store, Rate Limiting & Pub/Sub EventBus)
-  # -------------------------------------------------------------------
+  # 2. Redis (chat session memory)
   redis:
     image: redis:7-alpine
     container_name: retailspeak-redis
@@ -37,14 +32,14 @@ services:
       timeout: 3s
       retries: 5
 
-  # -------------------------------------------------------------------
-  # 3. NLU & Grounding Backend API (FastAPI)
-  # -------------------------------------------------------------------
+  # 3. Backend (FastAPI)
   backend:
     build:
       context: ./nlu-half
       dockerfile: Dockerfile
     container_name: retailspeak-backend
+    env_file:
+      - ./nlu-half/.env
     restart: on-failure
     ports:
       - "8000:8000"
@@ -58,24 +53,27 @@ services:
       redis:
         condition: service_healthy
 
-  # -------------------------------------------------------------------
-  # 4. Next.js Customer Web & Voice Application
-  # -------------------------------------------------------------------
+  # 4. Frontend (Next.js)
   frontend:
     build:
       context: ./retailai-next
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_VOICE_WS_URL: ${VOICE_WS_URL}
+        NEXT_PUBLIC_STORE_ID: ${STORE_ID}
+        NEXT_PUBLIC_COGNITO_REGION: ${COGNITO_REGION}
+        NEXT_PUBLIC_COGNITO_USER_POOL_ID: ${COGNITO_USER_POOL_ID}
+        NEXT_PUBLIC_COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID}
+        NEXT_PUBLIC_COGNITO_DOMAIN: ${COGNITO_DOMAIN}
+        NEXT_PUBLIC_COGNITO_REDIRECT_SIGN_IN: http://localhost:3000/
+        NEXT_PUBLIC_COGNITO_REDIRECT_SIGN_OUT: http://localhost:3000/
     container_name: retailspeak-frontend
     ports:
       - "3000:3000"
-    environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
     depends_on:
       - backend
 
-  # -------------------------------------------------------------------
-  # 5. Static Operations Dashboards (Owner, Warehouse, Rider, Dispatch)
-  # -------------------------------------------------------------------
+  # 5. Static ops dashboards (parked, not needed for now)
   operations-clients:
     image: nginx:alpine
     container_name: retailspeak-operations-clients
