@@ -137,6 +137,7 @@ class Order(Base):
     line_items: Mapped[list["OrderLineItemRecord"]] = relationship(
         back_populates="order", cascade="all, delete-orphan"
     )
+    customer: Mapped["Customer | None"] = relationship()
 
 
 class OrderLineItemRecord(Base):

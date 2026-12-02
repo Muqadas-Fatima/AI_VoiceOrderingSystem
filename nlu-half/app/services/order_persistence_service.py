@@ -133,14 +133,18 @@ async def _ensure_customer(
     *,
     store_id: uuid.UUID,
     customer_id: uuid.UUID | None,
+    customer_name: str | None = None,
 ) -> Customer | None:
     if customer_id is None:
         return None
 
+    name = (customer_name or "").strip()[:255] or None
     customer = await db.get(Customer, customer_id)
     if customer is not None:
         if customer.store_id != store_id:
             raise InvalidOrderError("customer does not belong to this store")
+        if customer.name is None and name is not None:
+            customer.name = name
         return customer
 
     customer = Customer(
@@ -150,6 +154,7 @@ async def _ensure_customer(
         # UUID is a deterministic 32-char placeholder until the profile flow
         # collects a real E.164 number.
         phone_number=customer_id.hex[:PHONE_PLACEHOLDER_LENGTH],
+        name=name,
     )
     db.add(customer)
     await db.flush()
@@ -191,6 +196,7 @@ async def persist_confirmed_order(
     order: ConfirmedOrder,
     store_id: uuid.UUID,
     customer_id: uuid.UUID | None = None,
+    customer_name: str | None = None,
     payment_method: str | None = None,
     secret: str | None = None,
     commit: bool = True,
@@ -249,7 +255,9 @@ async def persist_confirmed_order(
         if shortages:
             raise InsufficientStockError(shortages)
 
-        await _ensure_customer(db, store_id=store_id, customer_id=customer_id)
+        await _ensure_customer(
+            db, store_id=store_id, customer_id=customer_id, customer_name=customer_name
+        )
 
         # Re-stamp every line from the locked catalog row so the persisted and
         # signed values are the ones actually charged, not a stale snapshot.

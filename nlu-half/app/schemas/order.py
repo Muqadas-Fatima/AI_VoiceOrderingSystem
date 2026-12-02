@@ -103,6 +103,72 @@ class ConfirmedOrder(OrderJSON):
         return hmac.compare_digest(expected, self.signature)
 
 
+# ---------------------------------------------------------------------------
+# REST checkout DTOs (M1 Task 5). These deliberately do NOT trust client
+# prices or names: the server re-runs the validation gate and restamps every
+# line from the live catalog before persisting.
+# ---------------------------------------------------------------------------
+
+
+class PlaceOrderLine(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    product_id: uuid.UUID
+    quantity: float = Field(gt=0, le=500)
+    raw_mention: str = Field(default="", max_length=255)
+    note: str | None = Field(default=None, max_length=255)
+
+
+class PlaceOrderRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    session_id: uuid.UUID
+    store_id: uuid.UUID
+    channel: str = Field(default="chat", pattern="^(voice|chat)$")
+    language_mix: list[str] = Field(default_factory=list)
+    payment_method: str | None = Field(default=None, max_length=32, pattern="^[a-z0-9_-]+$")
+    lines: list[PlaceOrderLine] = Field(min_length=1)
+
+
+class OrderLineResponse(BaseModel):
+    line_id: str
+    product_id: uuid.UUID
+    matched_name: str
+    raw_mention: str
+    quantity: float
+    unit: str
+    unit_price: float
+    line_total: float
+    confidence: float
+
+
+class OrderSummary(BaseModel):
+    order_id: uuid.UUID
+    order_number: str
+    session_id: uuid.UUID
+    store_id: uuid.UUID
+    customer_id: uuid.UUID | None = None
+    stage: str
+    total_amount: float
+    payment_method: str | None = None
+    confirmed: bool
+    confirmed_at: datetime | None = None
+    created_at: datetime
+    item_count: int
+    customer_name: str | None = None
+    customer_phone: str | None = None
+
+
+class OrderResponse(OrderSummary):
+    hmac_signature: str | None = None
+    lines: list[OrderLineResponse] = Field(default_factory=list)
+
+
+class OrderListResponse(BaseModel):
+    orders: list[OrderSummary] = Field(default_factory=list)
+    count: int
+
+
 class ValidationError(BaseModel):
     line_id: str | None = None
     raw_mention: str | None = None

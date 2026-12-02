@@ -5,6 +5,7 @@ PostgreSQL is not reachable (same policy as the validation-gate suite).
 """
 import uuid
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import func, select
@@ -15,6 +16,12 @@ from app.services import order_dialog_service as od
 from app.services import order_persistence_service as ops
 
 SECRET = "unit-test-only-signing-secret"
+
+
+@pytest.fixture(autouse=True)
+def signing_secret(monkeypatch):
+    """Keep tests independent of a developer's local .env."""
+    monkeypatch.setattr(ops, "get_settings", lambda: SimpleNamespace(hmac_signing_secret=SECRET))
 
 
 def make_order(store_id, product, *, quantity=2, session_id=None, line_id="line-1"):
