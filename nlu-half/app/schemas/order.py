@@ -39,6 +39,9 @@ class OrderLineItem(BaseModel):
     quantity: float = Field(gt=0)
     unit: str
     unit_price: float = Field(ge=0)
+    # Confidence that this line is grounded in the live catalog. The extraction
+    # layer defaults to 0.9; the validation gate guarantees the product exists.
+    confidence: float = Field(default=0.9, ge=0.0, le=1.0)
     raw_mention: str  # what the customer actually said, kept for audit/debugging
     note: str | None = None  # optional customer instruction, e.g. "thanda" / "fresh"    
     action: str = "add"  # add | remove | reduce | set_quantity

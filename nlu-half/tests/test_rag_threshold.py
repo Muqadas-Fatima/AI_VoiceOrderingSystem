@@ -55,12 +55,18 @@ async def test_above_floor_mentions_are_surfaced_with_raw_score(db_session, samp
 
 async def test_per_store_threshold_override_is_respected(db_session, sample_store_and_products):
     store, products = sample_store_and_products
-    # Tighten this store's floor so high above default that even the "close" match fails.
+    # Tighten this store's floor so high above default that even a very close
+    # match fails. The probe vector must not be exactly parallel to the
+    # fixture embedding, otherwise cosine similarity is 1.0 and no valid
+    # threshold can reject it.
     store.rag_similarity_floor = 0.999
     db_session.add(store)
     await db_session.commit()
 
-    with patch.object(rag_service, "embed_text", side_effect=_fake_embed):
+    def _very_close_but_not_identical(_text: str) -> list[float]:
+        return [0.1] * 383 + [0.2]
+
+    with patch.object(rag_service, "embed_text", side_effect=_very_close_but_not_identical):
         response = await rag_service.retrieve_candidates(
             db_session,
             store.store_id,

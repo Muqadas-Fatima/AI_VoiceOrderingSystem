@@ -51,6 +51,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://user:password@db:5432/retailspeak
       REDIS_URL: redis://redis:6379/0
+      HMAC_SIGNING_SECRET: ${HMAC_SIGNING_SECRET:?set HMAC_SIGNING_SECRET in the root .env}
       ENVIRONMENT: dev
     depends_on:
       db:

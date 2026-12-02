@@ -27,7 +27,7 @@ from app.config import get_settings
 from app.core.exceptions import AsrUnavailable
 from app.core.security import decode_cognito_token
 from app.redis_client import SessionStore
-from app.services import turn_pipeline_service
+from app.services import order_persistence_service, turn_pipeline_service
 from app.services.asr_service import transcribe
 
 router = APIRouter(tags=["voice"])
@@ -55,6 +55,8 @@ def _public_update(result: dict) -> dict:
         "reply": result.get("reply"),
         "blocks_confirmation": result.get("blocks_confirmation"),
         "subtotal": result.get("subtotal"),
+        "order_id": result.get("order_id"),
+        "order_number": result.get("order_number"),
         "order": result.get("order"),
         "clarifications": result.get("clarifications", []),
         "not_found": result.get("not_found", []),
@@ -87,14 +89,15 @@ async def voice_stream(websocket: WebSocket, session_id: str, token: str = Query
         return
 
     try:
-        customer_uuid = uuid.UUID(customer_sub)
+        customer_uuid = order_persistence_service.derive_customer_id(store_uuid, customer_sub)
     except ValueError:
-        customer_uuid = None
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Token is missing a subject")
+        return
 
     await websocket.accept()
 
     session_store = SessionStore()
-    await session_store.init_if_absent(session_id, store_id, customer_sub)
+    await session_store.init_if_absent(session_id, store_id, str(customer_uuid))
 
     audio_buffer = bytearray()
 
