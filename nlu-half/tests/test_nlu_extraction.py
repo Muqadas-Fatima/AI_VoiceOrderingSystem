@@ -3,7 +3,7 @@ Unit tests for the non-LLM extraction layer (TDD §2.3, PRD §6.1, and Customer 
 
 Pure functions, zero DB/network required.
 """
-from app.services.nlu_extraction_service import extract_mentions
+from app.services.nlu_extraction_service import _detect_language_mix, extract_mentions
 from app.utils.numeral_normalization import extract_quantity_unit_size, normalize_quantity_unit
 
 
@@ -191,3 +191,28 @@ def test_background_noise_and_filler_filtering():
     assert mentions[0].product_name == "ata"
     assert mentions[0].quantity_hint == 1.0
     assert mentions[0].unit_hint == "kg"
+
+
+# =====================================================================
+# Language-mix detection (regression for /v1/nlu/extract-mentions 500)
+# =====================================================================
+
+
+def test_detect_language_mix_roman_urdu_order():
+    assert _detect_language_mix("do kilo chawal aur ek dozen anday") == ["ur", "en"]
+
+
+def test_detect_language_mix_urdu_script_only():
+    assert _detect_language_mix("دو کلو چاول اور ایک درجن انڈے") == ["ur"]
+
+
+def test_detect_language_mix_urdu_script_with_english_product():
+    assert _detect_language_mix("باسمتی چاول 2 kilo Olper") == ["ur", "en"]
+
+
+def test_detect_language_mix_english_only():
+    assert _detect_language_mix("I need two bags of rice") == ["en"]
+
+
+def test_detect_language_mix_empty_text_is_neutral():
+    assert _detect_language_mix("   ") == ["en"]
