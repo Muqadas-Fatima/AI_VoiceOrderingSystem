@@ -9,9 +9,11 @@ an LLM ever emitted a hallucinated ID despite the schema-enum constraint
 upstream) and assert the gate rejects 100% of them.
 """
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
+from app.models.db_models import Product
 from app.schemas.order import DraftOrderJSON, OrderIntent, OrderLineItem
 from app.services.validation_service import validate_draft_order
 
@@ -171,3 +173,132 @@ async def test_rejects_100_percent_of_hallucinated_lines_in_mixed_order(
 
     assert result.valid is False
     assert len([e for e in result.errors if e.code == "product_not_in_catalog"]) == hallucinated_count
+
+
+# =====================================================================
+# Stock availability (M1 Task 3)
+# =====================================================================
+
+class _FakeScalars(list):
+    def all(self):
+        return list(self)
+
+
+class _FakeResult:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def scalars(self):
+        return _FakeScalars(self._rows)
+
+
+class _FakeSession:
+    """Minimal stand-in for AsyncSession — the gate only calls execute()."""
+
+    def __init__(self, products):
+        self.products = products
+
+    async def execute(self, _stmt):
+        return _FakeResult(self.products)
+
+
+def _stock_product(**overrides):
+    defaults = dict(
+        product_id=uuid.uuid4(),
+        name_en="Low Stock Item",
+        unit="kg",
+        price=100.0,
+        in_stock_qty=5,
+        max_order_qty=50,
+        is_active=True,
+    )
+    defaults.update(overrides)
+    return SimpleNamespace(**defaults)
+
+
+_FAKE_STORE_ID = uuid.uuid4()
+
+
+def _stock_draft(store_id, product_id, quantities):
+    return DraftOrderJSON(
+        session_id="stock-sess",
+        store_id=store_id,
+        intent=OrderIntent.ADD_ITEM,
+        channel="chat",
+        lines=[
+            OrderLineItem(
+                product_id=product_id,
+                matched_name="stale name",
+                quantity=qty,
+                unit="kg",
+                unit_price=1,
+                raw_mention="low stock item",
+            )
+            for qty in quantities
+        ],
+    )
+
+
+async def test_rejects_quantity_above_in_stock_qty():
+    product = _stock_product()
+    draft = _stock_draft(_FAKE_STORE_ID, product.product_id, [6])
+
+    result = await validate_draft_order(_FakeSession([product]), draft)
+
+    assert result.valid is False
+    assert result.order is None
+    assert [e.code for e in result.errors] == ["insufficient_stock"]
+
+
+async def test_aggregates_duplicate_lines_against_available_stock():
+    """3 + 3 of a product with 5 in stock must fail even though each line fits."""
+    product = _stock_product(in_stock_qty=5)
+    draft = _stock_draft(_FAKE_STORE_ID, product.product_id, [3, 3])
+
+    result = await validate_draft_order(_FakeSession([product]), draft)
+
+    assert result.valid is False
+    assert any(e.code == "insufficient_stock" for e in result.errors)
+
+
+async def test_accepts_quantity_exactly_equal_to_stock():
+    product = _stock_product(in_stock_qty=5)
+    draft = _stock_draft(_FAKE_STORE_ID, product.product_id, [5])
+
+    result = await validate_draft_order(_FakeSession([product]), draft)
+
+    assert result.valid is True
+    assert result.order is not None
+
+
+async def test_rejects_out_of_stock_product():
+    product = _stock_product(in_stock_qty=0)
+    draft = _stock_draft(_FAKE_STORE_ID, product.product_id, [1])
+
+    result = await validate_draft_order(_FakeSession([product]), draft)
+
+    assert result.valid is False
+    assert [e.code for e in result.errors] == ["insufficient_stock"]
+
+
+async def test_stock_check_uses_live_catalog_row(db_session, sample_store_and_products):
+    """DB-backed proof that the gate reads in_stock_qty from Postgres."""
+    store, _ = sample_store_and_products
+    low_stock = Product(
+        store_id=store.store_id,
+        name_en="Limited Ghee 1kg",
+        unit="kg",
+        price=500.00,
+        in_stock_qty=3,
+        max_order_qty=10,
+        embedding=None,
+    )
+    db_session.add(low_stock)
+    await db_session.commit()
+
+    draft = _stock_draft(store.store_id, low_stock.product_id, [4])
+
+    result = await validate_draft_order(db_session, draft)
+
+    assert result.valid is False
+    assert [e.code for e in result.errors] == ["insufficient_stock"]
