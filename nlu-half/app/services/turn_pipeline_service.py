@@ -97,6 +97,9 @@ async def run_turn(
     customer_id: uuid.UUID | None = None,
 ) -> dict:
     segments = language_segments or _segments_from_text(text)
+    # The order contract only knows "voice" and "chat"; typed WebSocket turns
+    # arrive as source="text" and must not be recorded as voice (M1 Task 2).
+    channel = "chat" if source == "text" else "voice"
     async with AsyncSessionLocal() as db:
         index = await catalog_ngram_service.load_index_for_store(db, store_id)
         match = catalog_ngram_service.match_products(text, index, fuzzy=True)
@@ -108,7 +111,7 @@ async def run_turn(
             db, store,
             session_id=session_id, store_id=store_id, transcript=text, items=match["matches"],
             language_mix=_language_mix(segments), turn_id=turn_id or uuid.uuid4().hex,
-            customer_id=customer_id,
+            customer_id=customer_id, channel=channel,
         )
     result["source"] = source
     result["reply"] = build_reply(result)

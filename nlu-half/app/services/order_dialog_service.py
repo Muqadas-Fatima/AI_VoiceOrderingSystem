@@ -248,6 +248,9 @@ async def process_turn(
     state: dict[str, Any] = await store.init_if_absent(
         session_id, str(store_id), str(customer_id) if customer_id else None
     )
+    # Keep the session record honest about how this turn arrived; typed turns
+    # must be "chat", not the old hardcoded "voice".
+    state["channel"] = channel
     lines: list[dict] = [dict(l) for l in state.get("draft_order_lines", [])]
     pending: list[dict] = [dict(p) for p in state.get("ambiguous_items", [])]
     processed: list[str] = list(state.get("processed_turns", []))
