@@ -5,6 +5,7 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
+from jose.exceptions import JWTError
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -193,6 +194,27 @@ def ws_client(monkeypatch):
 URL = f"/v1/voice/sessions/abc/stream?token=good&store_id={STORE}"
 
 
+def test_ws_authenticate_returns_the_subject(monkeypatch):
+    from app.routers import voice_ws as vw
+
+    async def decode(_token):
+        return {"sub": "  customer-sub  ", "token_use": "access"}
+
+    monkeypatch.setattr(vw, "decode_cognito_token", decode)
+    assert asyncio.run(vw._authenticate_ws("token")) == "customer-sub"
+
+
+def test_ws_authenticate_rejects_a_missing_subject(monkeypatch):
+    from app.routers import voice_ws as vw
+
+    async def decode(_token):
+        return {"token_use": "access"}
+
+    monkeypatch.setattr(vw, "decode_cognito_token", decode)
+    with pytest.raises(JWTError):
+        asyncio.run(vw._authenticate_ws("token"))
+
+
 def test_ws_text_turn(ws_client):
     with ws_client.websocket_connect(URL) as ws:
         ws.send_text(json.dumps({"type": "text", "text": "  two   milk  ", "turn_id": "t1"}))
@@ -221,14 +243,45 @@ def test_ws_silence_skips_the_order_pipeline(ws_client):
     assert [t["source"] for t in ws_client.turns] == ["text"]
 
 
-def test_ws_asr_failure_clears_the_buffer(ws_client):
+def test_ws_asr_failure_clears_the_buffer_and_returns_a_friendly_message(ws_client):
     with ws_client.websocket_connect(URL) as ws:
         ws.send_bytes(b"bad")
         ws.send_text(json.dumps({"type": "end_of_turn"}))
-        assert ws.receive_json()["error"] == "asr_unavailable"
+        msg = ws.receive_json()
+        assert msg["error"] == "asr_unavailable"
+        assert "type your order" in msg["detail"]
+        assert msg["retryable"] is True
+        assert "down" not in msg["detail"]             # no provider internals leaked
         ws.send_bytes(b"audio")                       # next turn must not be glued to the failed one
         ws.send_text(json.dumps({"type": "end_of_turn"}))
         assert ws.receive_json()["type"] == "transcript.final"
+
+
+def test_ws_missing_subject_closes_with_policy_violation(ws_client, monkeypatch):
+    from app.routers import voice_ws as vw
+
+    async def no_subject(_token):
+        raise JWTError("Token is missing a subject")
+
+    monkeypatch.setattr(vw, "_authenticate_ws", no_subject)
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with ws_client.websocket_connect(URL) as ws:
+            ws.receive_json()
+    assert exc.value.code == 1008
+
+
+def test_ws_session_store_failure_closes_cleanly(ws_client, monkeypatch):
+    from app.routers import voice_ws as vw
+
+    class BrokenStore:
+        async def init_if_absent(self, *args, **kwargs):
+            raise ConnectionError("redis down")
+
+    monkeypatch.setattr(vw, "SessionStore", BrokenStore)
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with ws_client.websocket_connect(URL) as ws:
+            ws.receive_json()
+    assert exc.value.code == 1011
 
 
 @pytest.mark.parametrize("frame,error", [
