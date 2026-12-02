@@ -20,3 +20,4 @@ venv/
 
 *.zip
 .next/
+nlu-half/.env
