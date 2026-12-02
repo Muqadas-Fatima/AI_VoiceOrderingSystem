@@ -106,6 +106,7 @@ def go(env, text, source="text", **kw):
 def test_typed_text_goes_through_full_pipeline(env):
     r = go(env, "do haleeb milk")
     assert r["status"] == "ready_to_confirm" and r["source"] == "text"
+    assert r["order"]["channel"] == "chat"
     assert r["order"]["lines"][0]["matched_name"] == "Haleeb Milk 1L" and r["order"]["lines"][0]["quantity"] == 2
     assert "Haleeb Milk 1L" in r["reply"]
     assert json.loads((env.tmp / "in" / "latest.json").read_text(encoding="utf-8"))["transcript"] == "do haleeb milk"
@@ -130,7 +131,19 @@ def test_voice_turn_uses_voice_segments(env):
     segs = [{"lang": "Urdu", "start_ms": 0, "end_ms": 900}]
     r = go(env, "haleeb milk", source="voice", language_segments=segs)
     assert r["source"] == "voice"
+    assert r["order"]["channel"] == "voice"
     assert json.loads((env.tmp / "in" / "latest.json").read_text(encoding="utf-8"))["language_segments"] == segs
+
+
+def test_channel_is_derived_from_the_input_source(env):
+    """Typed turns must be recorded as chat and speech turns as voice."""
+    typed = go(env, "do haleeb milk", source="text")
+    assert typed["order"]["channel"] == "chat"
+    assert env.store.data["s1"]["channel"] == "chat"
+
+    spoken = go(env, "ek dozen anday", source="voice")
+    assert spoken["order"]["channel"] == "voice"
+    assert env.store.data["s1"]["channel"] == "voice"
 
 
 # --------------------------------------------------------------------------- WebSocket protocol

@@ -40,6 +40,47 @@ from app.utils.numeral_normalization import (
     extract_quantity_unit_size,
 )
 
+# Roman Urdu and English share the Latin script, so script detection alone
+# cannot tell them apart. These markers are words that are distinctly Urdu /
+# Roman Urdu in a grocery-ordering sentence; English product names and loan
+# words ("kilo", "rice") are deliberately not markers.
+_ARABIC_SCRIPT_RE = re.compile(r"[\u0600-\u06FF]")
+_LATIN_WORD_RE = re.compile(r"[a-z']+")
+_ROMAN_URDU_MARKERS = frozenset({
+    "aadha", "acha", "achha", "adha", "aik", "anda", "anday", "ata", "atta",
+    "aata", "aur", "bata", "batao", "bhai", "bhaiya", "bhej", "bhejo",
+    "chahiye", "chawal", "cheeni", "chini", "dedh", "dedo", "dein", "dena",
+    "dhai", "doodh", "ek", "ghee", "haan", "humein", "humain", "kam", "karo",
+    "kardo", "kitna", "kitne", "kuch", "masala", "mujhe", "nahi", "nahin",
+    "namak", "paao", "patti", "roti", "sab", "sabun", "sawa", "suno", "sunao",
+    "tail", "theek", "thoda", "wala", "wale", "wali", "walay", "yaar", "zyada",
+})
+
+
+def _detect_language_mix(text: str) -> list[str]:
+    """Return the language tags present in one customer turn.
+
+    Detection is intentionally deterministic and dependency-free: the TDD
+    forbids this service from making network calls, and pulling in a language
+    identification model would add latency to every extracted turn. Arabic
+    script means Urdu; a Latin-script sentence containing Roman-Urdu markers
+    is reported as mixed because product names are commonly English.
+    """
+    normalized = (text or "").strip().lower()
+    if not normalized:
+        return ["en"]
+
+    has_arabic = bool(_ARABIC_SCRIPT_RE.search(normalized))
+    latin_words = set(_LATIN_WORD_RE.findall(normalized))
+    has_roman_urdu = bool(latin_words & _ROMAN_URDU_MARKERS)
+
+    if has_arabic:
+        return ["ur", "en"] if latin_words else ["ur"]
+    if has_roman_urdu:
+        return ["ur", "en"]
+    return ["en"]
+
+
 # Overall turn intents & triggers
 _INTENT_PATTERNS: list[tuple[str, list[str]]] = [
     (
