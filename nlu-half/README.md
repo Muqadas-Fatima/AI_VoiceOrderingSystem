@@ -3,9 +3,9 @@
 Backend implementation of the **stateless NLU/grounding layer** specified in
 `RetailSpeak_AI_TDD.md` §1–§2, §4.1–§4.4, and Foundation Plan §2.2's
 `nlu-half/` topology: ASR → non-LLM extraction → RAG retrieval → constrained
-LLM grounding → Pydantic validation gate. Its only output artifact is a
-validated `OrderJSON`; it never touches inventory, payment, khata, or any
-fulfillment concern (that's the fulfillment half, out of scope here).
+LLM grounding → Pydantic validation gate → confirmed order in PostgreSQL.
+Confirmation signs the order with `HMAC_SIGNING_SECRET` and decrements stock
+in the same transaction. Payment, khata, and delivery remain out of scope.
 
 ## Stack
 
@@ -18,12 +18,13 @@ fulfillment concern (that's the fulfillment half, out of scope here).
 ## Running locally
 
 ```bash
-cp .env.example .env   # fill in real credentials
+cp .env.example .env   # fill in real credentials, including HMAC_SIGNING_SECRET
 docker compose up --build
 ```
 
-The compose file seeds Postgres from `sql/schema.sql` (includes pgvector
-extension setup + a small bilingual fixture catalog). After first boot, run:
+The compose file seeds Postgres from `sql/full_schema.sql` (includes pgvector
+extension setup; seed products are added separately by M3's demo-data task).
+After first boot, run:
 
 ```bash
 docker compose exec app python -m scripts.backfill_embeddings
@@ -42,29 +43,37 @@ API docs: `http://localhost:8000/docs` (FastAPI auto-generated OpenAPI UI).
 | `POST` | `/v1/nlu/extract-mentions` | Transcript/chat text → intent + raw item mentions (non-LLM) |
 | `POST` | `/v1/rag/candidates` | Mentions → scored real catalog candidates per store |
 | `POST` | `/v1/nlu/ground-and-assemble` | Mentions + candidates → draft Order JSON, or clarification/not-found |
+| `POST` | `/v1/orders` | Validate, sign, save a confirmed order, and decrement stock atomically |
+| `GET` | `/v1/orders?store_id=...` | Customers: their own orders; owners: every confirmed order in the store |
+| `GET` | `/v1/orders/{order_id}` | Order detail with lines; another customer receives `404` |
 | `GET` | `/healthz` | Liveness |
 | `GET` | `/readyz` | Readiness (checks DB + Redis connectivity) |
 
 All `POST`/`WS` endpoints require a Cognito-issued Bearer JWT (query param
 `token` for the WebSocket, since browsers can't set headers on the WS
 handshake). Roles accepted: `customer`, `service` (the latter for a
-dialogue-manager/BFF calling on a customer's behalf).
+dialogue-manager/BFF calling on a customer's behalf), and `owner` for the
+order read endpoints. Customer ids are derived deterministically from
+`store_id + Cognito sub`, so no client-supplied customer id is trusted.
 
 ### Typical turn sequence a frontend should drive
 
 1. Open the WS stream, send Opus frames, send `{"type":"end_of_turn"}` →
    receive `transcript.final`.
-2. `POST /v1/nlu/extract-mentions` with that transcript.
-3. `POST /v1/rag/candidates` with the mentions from step 2.
-4. `POST /v1/nlu/ground-and-assemble` with mentions + candidates from steps 2–3.
-5. If `ambiguous_items` or `not_found_items` is non-empty, render that back to
-   the customer and repeat from step 1 for their reply — **do not treat the
-   order as confirmable** (TDD §4.4).
-6. Once every line is resolved, render `draft_order` back for confirmation
-   (TDD §4.5). Confirmation itself, and submission to the fulfillment half
-   (`POST /v1/fulfillment/orders` with an HMAC-signed `ConfirmedOrder`), is
-   **not** part of this build — that's the dialogue-manager/confirmation-turn
-   layer sitting just outside this service, per Foundation Plan §1.
+2. Or send `{"type":"text","text":"..."}` to skip speech-to-text. Typed turns
+   are stored as `channel="chat"`; spoken turns as `channel="voice"`.
+3. The server answers with `order.update`: reply, draft lines, subtotal,
+   clarifications, and not-found items.
+4. If `clarifications` or `not_found` is non-empty, render that back to the
+   customer and repeat from step 1 — do not treat the order as confirmable
+   (TDD §4.4).
+5. When every line is resolved and the customer confirms, the same turn
+   validates, signs, saves the order, and decrements stock. The update includes
+   the real `order_id` and `RS-XXXXXXXX` order number.
+6. The browser checkout can call `POST /v1/orders` directly with the cart
+   lines; `GET /v1/orders` and `GET /v1/orders/{id}` back the order-history and
+   tracking pages. Both paths use the same validation gate and persistence
+   service, so voice and web orders behave identically.
 
 ## What's a placeholder, on purpose
 
@@ -100,10 +109,29 @@ export TEST_DATABASE_URL=postgresql+asyncpg://user:password@localhost:5432/retai
 pytest
 ```
 
+DB-backed tests skip automatically when PostgreSQL is not listening on
+`localhost:5432`. To run the whole suite against the real production schema
+instead of `Base.metadata.create_all`:
+
+```bash
+# load sql/full_schema.sql into a throwaway database first
+export TEST_DATABASE_URL=postgresql+asyncpg://user:password@localhost:5432/retailspeak_prodcheck
+export RETAIN_TEST_SCHEMA=1
+pytest
+```
+
 - `test_validation_gate.py` — the adversarial hallucination suite Foundation
   Plan §9 requires alongside the validation gate: asserts 100% rejection of
   any `product_id` not in the live catalog, cross-store product references,
-  and over-max-quantity lines.
+  and over-max-quantity lines (including aggregated duplicate lines).
+- `test_order_persistence.py` — order + line insertion, HMAC signing, customer
+  derivation, stock decrement, stock-race rollback, and dialog confirmation.
+- `test_orders_api.py` — `POST`/`GET /v1/orders`: catalog restamping, customer
+  scoping, owner visibility, `404` isolation, and `409`/`422` error paths.
+- `test_security.py` — tokens without a subject are rejected; role checks are
+  enforced before any handler runs.
+- `test_turn_pipeline.py` — typed vs spoken channel, WebSocket protocol, ASR
+  outage messaging, and clean socket close codes.
 - `test_rag_threshold.py` — asserts the 0.72 similarity floor is enforced
   (and is per-store overridable) per TDD §2.4/§6.1.
 - `test_nlu_extraction.py` — pure-function tests for Roman-Urdu/Urdu numeral
