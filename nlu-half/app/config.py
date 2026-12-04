@@ -54,6 +54,11 @@ class Settings(BaseSettings):
     # Where catalog n-gram match JSON files are saved
     ngram_output_dir: str = "output/ngram_matches"
 
+    # Order confirmation signing — M1 Task 4.
+    # Deliberately has no usable default: confirmation persistence fails closed
+    # with a clear error if this is not supplied via .env/environment.
+    hmac_signing_secret: str = ""
+
     # Auth — TDD §14 (AWS Cognito, 4 roles)
     cognito_region: str = "me-south-1"
     cognito_user_pool_id: str = "mock-pool"

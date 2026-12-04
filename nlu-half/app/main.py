@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from app.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.security import AuthenticatedUser, get_current_user
-from app.routers import nlu, rag, voice_ws
+from app.routers import nlu, orders, rag, voice_ws
 
 settings = get_settings()
 
@@ -36,9 +36,9 @@ logger = structlog.get_logger()
 app = FastAPI(
     title="RetailSpeak AI — NLU/Grounding Half",
     description=(
-        "Stateless NLU/grounding layer: ASR -> non-LLM extraction -> RAG "
-        "retrieval -> constrained LLM grounding -> Pydantic validation gate. "
-        "Its only output artifact is a validated Order JSON (TDD §1)."
+        "NLU/grounding layer: ASR -> non-LLM extraction -> RAG retrieval -> "
+        "constrained LLM grounding -> Pydantic validation gate -> confirmed "
+        "order in PostgreSQL (TDD §1)."
     ),
     version="1.0.0",
 )
@@ -54,6 +54,7 @@ app.add_middleware(
 register_exception_handlers(app)
 
 app.include_router(nlu.router)
+app.include_router(orders.router)
 app.include_router(rag.router)
 app.include_router(voice_ws.router)
 

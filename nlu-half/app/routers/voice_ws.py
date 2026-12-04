@@ -21,13 +21,13 @@ import uuid
 
 import httpx
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
-from jose.exceptions import JOSEError
+from jose.exceptions import JOSEError, JWTError
 
 from app.config import get_settings
 from app.core.exceptions import AsrUnavailable
 from app.core.security import decode_cognito_token
 from app.redis_client import SessionStore
-from app.services import turn_pipeline_service
+from app.services import order_persistence_service, turn_pipeline_service
 from app.services.asr_service import transcribe
 
 router = APIRouter(tags=["voice"])
@@ -35,6 +35,9 @@ settings = get_settings()
 logger = logging.getLogger(__name__)
 
 MAX_TEXT_CHARS = 500
+ASR_UNAVAILABLE_MESSAGE = (
+    "Speech recognition is temporarily unavailable. Please type your order instead."
+)
 
 
 async def _authenticate_ws(token: str) -> str:
@@ -42,7 +45,12 @@ async def _authenticate_ws(token: str) -> str:
     token arrives as a query param and is verified by the same Cognito
     check as the REST endpoints."""
     claims = await decode_cognito_token(token)
-    return claims["sub"]
+    sub = claims.get("sub")
+    if not isinstance(sub, str) or not sub.strip():
+        # A valid signature without a subject cannot be scoped to a customer;
+        # treat it exactly like any other bad token instead of raising KeyError.
+        raise JWTError("Token is missing a subject")
+    return sub.strip()
 
 
 def _public_update(result: dict) -> dict:
@@ -55,6 +63,8 @@ def _public_update(result: dict) -> dict:
         "reply": result.get("reply"),
         "blocks_confirmation": result.get("blocks_confirmation"),
         "subtotal": result.get("subtotal"),
+        "order_id": result.get("order_id"),
+        "order_number": result.get("order_number"),
         "order": result.get("order"),
         "clarifications": result.get("clarifications", []),
         "not_found": result.get("not_found", []),
@@ -87,14 +97,24 @@ async def voice_stream(websocket: WebSocket, session_id: str, token: str = Query
         return
 
     try:
-        customer_uuid = uuid.UUID(customer_sub)
+        customer_uuid = order_persistence_service.derive_customer_id(store_uuid, customer_sub)
     except ValueError:
-        customer_uuid = None
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Token is missing a subject")
+        return
 
     await websocket.accept()
 
-    session_store = SessionStore()
-    await session_store.init_if_absent(session_id, store_id, customer_sub)
+    try:
+        session_store = SessionStore()
+        await session_store.init_if_absent(session_id, store_id, str(customer_uuid))
+    except Exception:
+        # Redis is required for every turn; fail the connection clearly rather
+        # than letting the first receive crash the handler.
+        logger.exception("session store unavailable")
+        await websocket.close(
+            code=status.WS_1011_INTERNAL_ERROR, reason="Session store unavailable"
+        )
+        return
 
     audio_buffer = bytearray()
 
@@ -130,7 +150,18 @@ async def voice_stream(websocket: WebSocket, session_id: str, token: str = Query
                     try:
                         result = await transcribe(audio)
                     except AsrUnavailable as exc:
-                        await websocket.send_json({"type": "error", "error": "asr_unavailable", "detail": str(exc)})
+                        # Log the provider detail; send the customer an action
+                        # they can actually take (type the order) instead of
+                        # AWS/Groq internals.
+                        logger.warning("ASR unavailable: %s", exc)
+                        await websocket.send_json(
+                            {
+                                "type": "error",
+                                "error": "asr_unavailable",
+                                "detail": ASR_UNAVAILABLE_MESSAGE,
+                                "retryable": True,
+                            }
+                        )
                         continue
                     await websocket.send_json(result.to_dict())
 

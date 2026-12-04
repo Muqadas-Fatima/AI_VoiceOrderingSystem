@@ -79,6 +79,12 @@ async def decode_cognito_token(token: str) -> dict[str, Any]:
     if client != settings.cognito_app_client_id:
         raise JWTError("Token was not issued for this app client")
 
+    # Every authorization decision is keyed by the Cognito subject. Reject a
+    # malformed token here rather than letting callers crash on claims["sub"].
+    sub = claims.get("sub")
+    if not isinstance(sub, str) or not sub.strip():
+        raise JWTError("Token is missing a subject")
+
     return claims
 
 
@@ -104,7 +110,13 @@ async def get_current_user(
     if role is None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Token carries no role claim")
 
-    return AuthenticatedUser(sub=claims["sub"], role=role, claims=claims)
+    sub = claims.get("sub")
+    if not isinstance(sub, str) or not sub.strip():
+        # Defensive: decode_cognito_token already checks this, but keep the
+        # dependency safe for any alternate verifier/monkeypatched test.
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token is missing a subject")
+
+    return AuthenticatedUser(sub=sub.strip(), role=role, claims=claims)
 
 
 def require_roles(*allowed_roles: str):

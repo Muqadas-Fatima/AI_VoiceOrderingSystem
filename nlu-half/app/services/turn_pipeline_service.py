@@ -111,7 +111,7 @@ async def run_turn(
             db, store,
             session_id=session_id, store_id=store_id, transcript=text, items=match["matches"],
             language_mix=_language_mix(segments), turn_id=turn_id or uuid.uuid4().hex,
-            customer_id=customer_id, channel=channel,
+            customer_id=customer_id, channel=channel, persist=True,
         )
     result["source"] = source
     result["reply"] = build_reply(result)
